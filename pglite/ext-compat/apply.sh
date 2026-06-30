@@ -31,3 +31,6 @@ apply_one() {
 
 apply_one pg_ivm "$here/pg_ivm-orioledb-tableam.patch" \
 	matview.c "PointerGetDatum(itemPtr)"
+
+apply_one age "$here/age-orioledb-heapam.patch" \
+	src/backend/executor/cypher_set.c "oa_lockslot"

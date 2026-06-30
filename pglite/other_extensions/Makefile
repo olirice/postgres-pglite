@@ -1,14 +1,11 @@
 top_builddir = ../..
 include $(top_builddir)/src/Makefile.global
 
-# NOTE: age is temporarily disabled. The OrioleDB PG18 patchset reworks the
-# heapam locking/delete API (heap_lock_tuple now returns via a TupleTableSlot,
-# heap_delete gained parameters), and age calls those directly with the old
-# convention. Re-enable once age is adapted to the patched heapam API.
 SUBDIRS = \
 		pg_ivm \
 		vector \
 		pgtap \
+		age \
 		pg_uuidv7 \
 		pg_hashids \
 		pg_textsearch
