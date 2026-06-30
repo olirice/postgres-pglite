@@ -4077,7 +4077,13 @@ afterTriggerAddEvent(AfterTriggerEventList *events,
 		if (event->ate_flags & AFTER_TRIGGER_ROWID2)
 			eventsize += MAXALIGN(VARSIZE(rowid2));
 
-		event->ate_flags |= eventsize << AFTER_TRIGGER_SIZE_SHIFT;
+		/*
+		 * PGlite/WASM is a 32-bit target (SIZEOF_SIZE_T == 4), so `eventsize`
+		 * (a Size) must be widened to the 64-bit TriggerFlags before shifting
+		 * by 36; otherwise the shift is undefined (yields 0), the packed event
+		 * size reads back as 0, and afterTriggerInvokeEvents loops forever.
+		 */
+		event->ate_flags |= ((TriggerFlags) eventsize) << AFTER_TRIGGER_SIZE_SHIFT;
 	}
 	else
 	{

@@ -18,3 +18,14 @@ patch="$here/orioledb-core.patch"
 
 git apply --3way --whitespace=nowarn "$patch"
 echo "applied $patch" >&2
+
+# Apply pglite-specific fixups on top of the upstream patchset (e.g. 32-bit/WASM
+# corrections that upstream orioledb doesn't need). These are NOT part of the
+# regenerated orioledb-core.patch, so they survive re-derivation from a new tag.
+if [ -d "$here/fixups" ]; then
+	for fixup in "$here"/fixups/*.patch; do
+		[ -e "$fixup" ] || continue
+		git apply --3way --whitespace=nowarn "$fixup"
+		echo "applied fixup $(basename "$fixup")" >&2
+	done
+fi
