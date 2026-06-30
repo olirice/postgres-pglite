@@ -8,6 +8,7 @@ docker run $@ \
   --rm \
   -e DEBUG=${DEBUG:-false} \
   -e PGLITE_VERSION=${PGLITE_VERSION} \
+  -e PGLITE_MAKE_JOBS=${PGLITE_MAKE_JOBS:-} \
   --workdir=${DOCKER_WORKSPACE} \
   -v .:${DOCKER_WORKSPACE}:rw \
   -v ./dist:/pglite:rw \

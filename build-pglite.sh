@@ -122,7 +122,10 @@ else
 fi
 
 # Step 2: make and install all
-emmake make PORTNAME=emscripten -j || { echo 'error: emmake make PORTNAME=emscripten -j' ; exit 21; }
+# PGLITE_MAKE_JOBS bounds parallelism for memory-constrained builders (a full
+# from-scratch core compile under unlimited -j can OOM a small VM). Empty =
+# unlimited, preserving upstream behavior.
+emmake make PORTNAME=emscripten -j${PGLITE_MAKE_JOBS:-} || { echo 'error: emmake make PORTNAME=emscripten -j' ; exit 21; }
 emmake make PORTNAME=emscripten install || { echo 'error: emmake make PORTNAME=emscripten install' ; exit 23; }
 
 # Step 3.1: make ported contrib extensions - do not install
