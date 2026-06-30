@@ -139,6 +139,8 @@ PGLITE_WITH_PGCRYPTO=1 emmake make PORTNAME=emscripten -C contrib/ dist || { ech
 # the above will also create a file with the imports that each extension needs - we pass these as input in the next step for emscripten to keep alive
 
 # Step 4: make and dist other extensions
+# Apply OrioleDB-patchset compatibility fixes to extension submodules first.
+chmod +x ./pglite/ext-compat/apply.sh && ./pglite/ext-compat/apply.sh || { echo 'ext-compat apply failed' ; exit 40; }
 SAVE_PATH=$PATH
 PATH=$PATH:$INSTALL_FOLDER/bin
 emmake make OPTFLAGS="" PORTNAME=emscripten -C pglite/other_extensions -j || { echo 'emmake make OPTFLAGS="" PORTNAME=emscripten -j -C pglite/other_extensions' ; exit 41; }
