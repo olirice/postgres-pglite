@@ -78,6 +78,8 @@
 #include "utils/builtins.h"
 #include "utils/snapmgr.h"
 
+VacuumHorizonHookType VacuumHorizonHook = NULL;
+
 
 /*
  * SetHintBits()
@@ -125,6 +127,15 @@ SetHintBits(HeapTupleHeader tuple, Buffer buffer,
 			/* not flushed and no LSN interlock, so don't set hint */
 			return;
 		}
+	}
+
+	if (TransactionIdIsValid(xid) && VacuumHorizonHook)
+	{
+		TransactionId horizon = VacuumHorizonHook();
+
+		if (TransactionIdIsValid(horizon) &&
+			TransactionIdFollows(xid, horizon))
+			return;
 	}
 
 	tuple->t_infomask |= infomask;

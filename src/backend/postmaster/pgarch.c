@@ -567,6 +567,7 @@ pgarch_archiveXlog(char *xlog)
 		 */
 		disable_all_timeouts(false);
 		LWLockReleaseAll();
+		CustomErrorCleanup();
 		ConditionVariableCancelSleep();
 		pgstat_report_wait_end();
 		pgaio_error_cleanup();
@@ -761,6 +762,22 @@ pgarch_readyXlog(char *xlog)
 	arch_files->arch_files_size = arch_files->arch_heap->bh_size;
 	for (int i = 0; i < arch_files->arch_files_size; i++)
 		arch_files->arch_files[i] = DatumGetCString(binaryheap_remove_first(arch_files->arch_heap));
+
+	/*
+	 * Preload the WAL files if the relevant callback is provided.
+	 */
+	if (ArchiveCallbacks->archive_preload_file_cb)
+	{
+		for (int i = 0; i < arch_files->arch_files_size; i++)
+		{
+			char	   *xlog1 = arch_files->arch_files[i];
+			char		pathname[MAXPGPATH];
+
+			snprintf(pathname, MAXPGPATH, XLOGDIR "/%s", xlog1);
+			ArchiveCallbacks->archive_preload_file_cb(archive_module_state,
+													  xlog1, pathname);
+		}
+	}
 
 	/* Return the highest priority file. */
 	arch_files->arch_files_size--;

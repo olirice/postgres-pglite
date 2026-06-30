@@ -120,9 +120,6 @@ static void UpdateIndexRelation(Oid indexoid, Oid heapoid,
 								bool immediate,
 								bool isvalid,
 								bool isready);
-static void index_update_stats(Relation rel,
-							   bool hasindex,
-							   double reltuples);
 static void IndexCheckExclusion(Relation heapRelation,
 								Relation indexRelation,
 								IndexInfo *indexInfo);
@@ -296,7 +293,7 @@ ConstructTupleDescriptor(Relation heapRelation,
 	int			i;
 
 	/* We need access to the index AM's API struct */
-	amroutine = GetIndexAmRoutineByAmId(accessMethodId, false);
+	amroutine = GetIndexAmRoutineByAmId(InvalidOid, accessMethodId, false);
 
 	/* ... and to the table's tuple descriptor */
 	heapTupDesc = RelationGetDescr(heapRelation);
@@ -2805,7 +2802,7 @@ FormIndexDatum(IndexInfo *indexInfo,
  * index.  When updating an index, it's important because some index AMs
  * expect a relcache flush to occur after REINDEX.
  */
-static void
+void
 index_update_stats(Relation rel,
 				   bool hasindex,
 				   double reltuples)
@@ -3240,6 +3237,8 @@ IndexCheckExclusion(Relation heapRelation,
 
 	while (table_scan_getnextslot(scan, ForwardScanDirection, slot))
 	{
+		Datum		tupleidDatum;
+
 		CHECK_FOR_INTERRUPTS();
 
 		/*
@@ -3260,12 +3259,25 @@ IndexCheckExclusion(Relation heapRelation,
 					   values,
 					   isnull);
 
+		if (table_get_row_ref_type(heapRelation) == ROW_REF_ROWID)
+		{
+			bool	isnull;
+			tupleidDatum = slot_getsysattr(slot, RowIdAttributeNumber, &isnull);
+			Assert(!isnull);
+		}
+		else
+		{
+			Assert(ItemPointerIsValid(&slot->tts_tid));
+			tupleidDatum = PointerGetDatum(&slot->tts_tid);
+		}
+
 		/*
 		 * Check that this tuple has no conflicts.
 		 */
 		check_exclusion_constraint(heapRelation,
 								   indexRelation, indexInfo,
-								   &(slot->tts_tid), values, isnull,
+								   tupleidDatum,
+								   values, isnull,
 								   estate, true);
 
 		MemoryContextReset(econtext->ecxt_per_tuple_memory);

@@ -13,6 +13,7 @@
 #ifndef SNAPSHOT_H
 #define SNAPSHOT_H
 
+#include "access/xlogdefs.h"
 #include "lib/pairingheap.h"
 
 
@@ -118,6 +119,20 @@ typedef struct SnapshotData *Snapshot;
 
 #define InvalidSnapshot		((Snapshot) NULL)
 
+typedef struct
+{
+	uint64		undoLocation;		/* undo log location retained by this snapshot */
+	pairingheap_node ph_node;
+} RetainUndoLocationPHNode;
+
+typedef struct CSNSnapshotData
+{
+	uint64			xmin;
+	uint64			nextXid;
+	CommitSeqNo		snapshotcsn;
+	XLogRecPtr		xlogptr;
+} CSNSnapshotData;
+
 /*
  * Struct representing all kind of possible snapshots.
  *
@@ -207,6 +222,13 @@ typedef struct SnapshotData
 	 * transactions completed since the last GetSnapshotData().
 	 */
 	uint64		snapXactCompletionCount;
+
+	RetainUndoLocationPHNode undoRegularRowLocationPhNode;
+	RetainUndoLocationPHNode undoRegularPageLocationPhNode;
+	RetainUndoLocationPHNode undoSystemLocationPhNode;
+	CSNSnapshotData	csnSnapshotData;
 } SnapshotData;
+
+typedef void (*snapshot_hook_type) (Snapshot snapshot);
 
 #endif							/* SNAPSHOT_H */

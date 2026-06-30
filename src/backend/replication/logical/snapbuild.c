@@ -280,6 +280,17 @@ SnapBuildCurrentState(SnapBuild *builder)
 }
 
 /*
+ * An which transaction id the next phase of initial snapshot building will
+ * happen?
+ */
+TransactionId
+SnapBuildNextPhaseAt(SnapBuild *builder)
+{
+	return builder->next_phase_at;
+}
+
+
+/*
  * Return the LSN at which the two-phase decoding was first enabled.
  */
 XLogRecPtr
@@ -426,6 +437,8 @@ SnapBuildBuildSnapshot(SnapBuild *builder)
 	snapshot->regd_count = 0;
 	snapshot->snapXactCompletionCount = 0;
 
+	snapshot->csnSnapshotData = builder->csnSnapshotData;
+
 	return snapshot;
 }
 
@@ -523,6 +536,7 @@ SnapBuildInitialSnapshot(SnapBuild *builder)
 	snap->snapshot_type = SNAPSHOT_MVCC;
 	snap->xcnt = newxcnt;
 	snap->xip = newxip;
+	snap->csnSnapshotData = builder->csnSnapshotData;
 
 	return snap;
 }
@@ -948,6 +962,8 @@ SnapBuildCommitTxn(SnapBuild *builder, XLogRecPtr lsn, TransactionId xid,
 
 	TransactionId xmax = xid;
 
+	builder->csnSnapshotData.xlogptr = lsn;
+
 	/*
 	 * Transactions preceding BUILDING_SNAPSHOT will neither be decoded, nor
 	 * will they be part of a snapshot.  So we don't need to record anything.
@@ -1138,6 +1154,11 @@ SnapBuildProcessRunningXacts(SnapBuild *builder, XLogRecPtr lsn, xl_running_xact
 	ReorderBufferTXN *txn;
 	TransactionId xmin;
 
+	builder->csnSnapshotData.snapshotcsn = running->extension.csn;
+	builder->csnSnapshotData.xmin = running->extension.runXmin;
+	builder->csnSnapshotData.nextXid = running->extension.nextXid;
+	builder->csnSnapshotData.xlogptr = lsn;
+
 	/*
 	 * If we're not consistent yet, inspect the record to see whether it
 	 * allows to get closer to being consistent. If we are consistent, dump
@@ -1291,7 +1312,8 @@ SnapBuildFindSnapshot(SnapBuild *builder, XLogRecPtr lsn, xl_running_xacts *runn
 	 * NB: We might have already started to incrementally assemble a snapshot,
 	 * so we need to be careful to deal with that.
 	 */
-	if (running->oldestRunningXid == running->nextXid)
+	if (running->oldestRunningXid == running->nextXid &&
+		running->extension.runXmin == running->extension.nextXid)
 	{
 		if (builder->start_decoding_at == InvalidXLogRecPtr ||
 			builder->start_decoding_at <= lsn)
@@ -1420,6 +1442,11 @@ SnapBuildFindSnapshot(SnapBuild *builder, XLogRecPtr lsn, xl_running_xacts *runn
 	return true;
 }
 
+/*
+ * Hook for custom waits in SnapBuildWaitSnapshot() provided by extensions.
+ */
+WaitSnapshotHookType waitSnapshotHook = NULL;
+
 /* ---
  * Iterate through xids in record, wait for all older than the cutoff to
  * finish.  Then, if possible, log a new xl_running_xacts record.
@@ -1453,6 +1480,12 @@ SnapBuildWaitSnapshot(xl_running_xacts *running, TransactionId cutoff)
 
 		XactLockTableWait(xid, NULL, NULL, XLTW_None);
 	}
+
+	/*
+	 * Give extensions chance for their custom waits.
+	 */
+	if (waitSnapshotHook)
+		waitSnapshotHook(&running->extension);
 
 	/*
 	 * All transactions we needed to finish finished - try to ensure there is
@@ -2073,4 +2106,10 @@ SnapBuildSnapshotExists(XLogRecPtr lsn)
 				 errmsg("could not stat file \"%s\": %m", path)));
 
 	return ret == 0;
+}
+
+CSNSnapshotData *
+SnapBuildGetCSNSnaphot(SnapBuild *builder)
+{
+	return &builder->csnSnapshotData;
 }

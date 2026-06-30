@@ -2434,9 +2434,8 @@ apply_handle_insert(StringInfo s)
 	/* Initialize the executor state. */
 	edata = create_edata_for_relation(rel);
 	estate = edata->estate;
-	remoteslot = ExecInitExtraTupleSlot(estate,
-										RelationGetDescr(rel->localrel),
-										&TTSOpsVirtual);
+	remoteslot = table_slot_create(rel->localrel,
+								   &estate->es_tupleTable);
 
 	/* Process and store remote tuple in the slot */
 	oldctx = MemoryContextSwitchTo(GetPerTupleMemoryContext(estate));
@@ -2598,9 +2597,8 @@ apply_handle_update(StringInfo s)
 	/* Initialize the executor state. */
 	edata = create_edata_for_relation(rel);
 	estate = edata->estate;
-	remoteslot = ExecInitExtraTupleSlot(estate,
-										RelationGetDescr(rel->localrel),
-										&TTSOpsVirtual);
+	remoteslot = table_slot_create(rel->localrel,
+								   &estate->es_tupleTable);
 
 	/*
 	 * Populate updatedCols so that per-column triggers can fire, and so
@@ -2693,8 +2691,10 @@ apply_handle_update_internal(ApplyExecutionData *edata,
 		 * Report the conflict if the tuple was modified by a different
 		 * origin.
 		 */
-		if (GetTupleTransactionInfo(localslot, &conflicttuple.xmin,
-									&conflicttuple.origin, &conflicttuple.ts) &&
+		if (table_tuple_get_transaction_info(localrel, localslot,
+											 &conflicttuple.xmin,
+											 &conflicttuple.origin,
+											 &conflicttuple.ts) &&
 			conflicttuple.origin != replorigin_session_origin)
 		{
 			TupleTableSlot *newslot;
@@ -2802,9 +2802,8 @@ apply_handle_delete(StringInfo s)
 	/* Initialize the executor state. */
 	edata = create_edata_for_relation(rel);
 	estate = edata->estate;
-	remoteslot = ExecInitExtraTupleSlot(estate,
-										RelationGetDescr(rel->localrel),
-										&TTSOpsVirtual);
+	remoteslot = table_slot_create(rel->localrel,
+								   &estate->es_tupleTable);
 
 	/* Build the search tuple. */
 	oldctx = MemoryContextSwitchTo(GetPerTupleMemoryContext(estate));
@@ -2874,8 +2873,10 @@ apply_handle_delete_internal(ApplyExecutionData *edata,
 		 * Report the conflict if the tuple was modified by a different
 		 * origin.
 		 */
-		if (GetTupleTransactionInfo(localslot, &conflicttuple.xmin,
-									&conflicttuple.origin, &conflicttuple.ts) &&
+		if (table_tuple_get_transaction_info(localrel, localslot,
+											 &conflicttuple.xmin,
+											 &conflicttuple.origin,
+											 &conflicttuple.ts) &&
 			conflicttuple.origin != replorigin_session_origin)
 		{
 			conflicttuple.slot = localslot;
@@ -3094,9 +3095,10 @@ apply_handle_tuple_routing(ApplyExecutionData *edata,
 				 * Report the conflict if the tuple was modified by a
 				 * different origin.
 				 */
-				if (GetTupleTransactionInfo(localslot, &conflicttuple.xmin,
-											&conflicttuple.origin,
-											&conflicttuple.ts) &&
+				if (table_tuple_get_transaction_info(partrel, localslot,
+													 &conflicttuple.xmin,
+													 &conflicttuple.origin,
+													 &conflicttuple.ts) &&
 					conflicttuple.origin != replorigin_session_origin)
 				{
 					TupleTableSlot *newslot;

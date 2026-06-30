@@ -215,6 +215,7 @@ typedef struct TransactionStateData
 	bool		parallelChildXact;	/* is any parent transaction parallel? */
 	bool		chain;			/* start a new block after this one */
 	bool		topXidLogged;	/* for a subxact: is top-level XID logged? */
+	CommitSeqNo	csn;
 	struct TransactionStateData *parent;	/* back link to parent */
 } TransactionStateData;
 
@@ -248,6 +249,7 @@ static TransactionStateData TopTransactionStateData = {
 	.state = TRANS_DEFAULT,
 	.blockState = TBLOCK_DEFAULT,
 	.topXidLogged = false,
+	.csn = COMMITSEQNO_INPROGRESS
 };
 
 /*
@@ -326,6 +328,8 @@ typedef struct SubXactCallbackItem
 
 static SubXactCallbackItem *SubXact_callbacks = NULL;
 
+xact_redo_hook_type xact_redo_hook = NULL;
+get_xidless_commit_lsn_hook_type get_xidless_commit_lsn_hook = NULL;
 
 /* local function prototypes */
 static void AssignTransactionId(TransactionState s);
@@ -1353,6 +1357,8 @@ RecordTransactionCommit(void)
 	 */
 	if (!markXidCommitted)
 	{
+		bool		replorigin;
+
 		/*
 		 * We expect that every RelationDropStorage is followed by a catalog
 		 * update, and hence XID assignment, so we shouldn't get here with any
@@ -1393,6 +1399,23 @@ RecordTransactionCommit(void)
 			LogStandbyInvalidations(nmsgs, invalMessages,
 									RelcacheInitFileInval);
 			wrote_xlog = true;	/* not strictly necessary */
+		}
+
+		replorigin = (replorigin_session_origin != InvalidRepOriginId &&
+					  replorigin_session_origin != DoNotReplicateId);
+
+		/*
+		 * Some storage engines can reach commit without a top-level heap XID
+		 * while still having a durable local commit anchor in PG WAL.  Allow
+		 * such engines to surface that LSN here so that replication-origin
+		 * state can still be advanced for xid-less commits.
+		 */
+		if (replorigin && get_xidless_commit_lsn_hook)
+		{
+			XLogRecPtr	local_commit = get_xidless_commit_lsn_hook(&wrote_xlog);
+
+			if (XLogRecPtrIsValid(local_commit))
+				replorigin_session_advance(replorigin_session_origin_lsn, Max(local_commit, XactLastRecEnd));
 		}
 
 		/*
@@ -2085,6 +2108,7 @@ StartTransaction(void)
 	 */
 	s->state = TRANS_START;
 	s->fullTransactionId = InvalidFullTransactionId;	/* until assigned */
+	s->csn = COMMITSEQNO_INPROGRESS;
 
 	/* Determine if statements are logged in this transaction */
 	xact_is_sampled = log_xact_sample_rate != 0 &&
@@ -2386,7 +2410,9 @@ CommitTransaction(void)
 	 * must be done _before_ releasing locks we hold and _after_
 	 * RecordTransactionCommit.
 	 */
+	MyProc->lastCommittedCSN = s->csn;
 	ProcArrayEndTransaction(MyProc, latestXid);
+	s->csn = MyProc->lastCommittedCSN;
 
 	/*
 	 * This is all post-commit cleanup.  Note that if an error is raised here,
@@ -2830,6 +2856,7 @@ AbortTransaction(void)
 	 * while cleaning up!
 	 */
 	LWLockReleaseAll();
+	CustomErrorCleanup();
 
 	/* Clear wait information and command progress indicator */
 	pgstat_report_wait_end();
@@ -5237,6 +5264,7 @@ AbortSubTransaction(void)
 	 * Buffer locks, for example?  I don't think so but I'm not sure.
 	 */
 	LWLockReleaseAll();
+	CustomErrorCleanup();
 
 	pgstat_report_wait_end();
 	pgstat_progress_end_command();
@@ -6135,6 +6163,9 @@ xact_redo_commit(xl_xact_parsed_commit *parsed,
 	TransactionId max_xid;
 	TimestampTz commit_time;
 
+	if (xact_redo_hook)
+		xact_redo_hook(xid, lsn, true);
+
 	Assert(TransactionIdIsValid(xid));
 
 	max_xid = TransactionIdLatest(xid, parsed->nsubxacts, parsed->subxacts);
@@ -6285,6 +6316,9 @@ xact_redo_abort(xl_xact_parsed_abort *parsed, TransactionId xid,
 				XLogRecPtr lsn, RepOriginId origin_id)
 {
 	TransactionId max_xid;
+
+	if (xact_redo_hook)
+		xact_redo_hook(xid, lsn, false);
 
 	Assert(TransactionIdIsValid(xid));
 
@@ -6443,4 +6477,10 @@ xact_redo(XLogReaderState *record)
 	}
 	else
 		elog(PANIC, "xact_redo: unknown op code %u", info);
+}
+
+CommitSeqNo
+GetCurrentCSN(void)
+{
+	return TopTransactionStateData.csn;
 }

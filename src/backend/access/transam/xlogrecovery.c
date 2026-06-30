@@ -1867,6 +1867,23 @@ PerformWalRecovery(void)
 			 * Resource Managers may choose to do permanent corrective actions
 			 * at end of recovery.
 			 */
+
+			/*
+			 * Pass the exact stop-boundary metadata to extensions so they can
+			 * synchronize custom replay state against the record that caused
+			 * recovery to stop.
+			 */
+			if (RecoveryTargetReachedHook != NULL)
+			{
+				RecoveryTargetReachedInfo recoveryTargetReachedInfo;
+
+				recoveryTargetReachedInfo.recoveryStopAfter = recoveryStopAfter;
+				recoveryTargetReachedInfo.recordPtr = xlogreader->ReadRecPtr;
+				recoveryTargetReachedInfo.recordEndPtr = xlogreader->EndRecPtr;
+
+				RecoveryTargetReachedHook(&recoveryTargetReachedInfo);
+			}
+
 			switch (recoveryTargetAction)
 			{
 				case RECOVERY_TARGET_ACTION_SHUTDOWN:
@@ -1875,6 +1892,8 @@ PerformWalRecovery(void)
 					 * exit with special return code to request shutdown of
 					 * postmaster.  Log messages issued from postmaster.
 					 */
+					if (RedoShutdownHook != NULL)
+						RedoShutdownHook();
 					proc_exit(3);
 
 				case RECOVERY_TARGET_ACTION_PAUSE:
@@ -2637,8 +2656,28 @@ recoveryStopsBefore(XLogReaderState *record)
 		return true;
 	}
 
+	/* Check RecoveryStopsHook for custom records */
+	if (RmgrIdIsCustom(XLogRecGetRmid(record)) && (RecoveryStopsBeforeHook != NULL))
+	{
+		stopsHere = RecoveryStopsBeforeHook(record, &recordXid, &recordXtime);
+
+		if (stopsHere)
+		{
+			recoveryStopAfter = false;
+			recoveryStopXid = recordXid;
+			recoveryStopLSN = InvalidXLogRecPtr;
+			recoveryStopTime = recordXtime;
+			recoveryStopName[0] = '\0';
+
+			ereport(LOG,
+					(errmsg("recovery stopping by hook before transaction %u, time %s",
+							recoveryStopXid,
+							timestamptz_to_str(recoveryStopTime))));
+			return true;
+		}
+	}
 	/* Otherwise we only consider stopping before COMMIT or ABORT records. */
-	if (XLogRecGetRmid(record) != RM_XACT_ID)
+	else if (XLogRecGetRmid(record) != RM_XACT_ID)
 		return false;
 
 	xact_info = XLogRecGetInfo(record) & XLOG_XACT_OPMASK;
@@ -4590,6 +4629,32 @@ GetXLogReplayRecPtr(TimeLineID *replayTLI)
 
 	if (replayTLI)
 		*replayTLI = tli;
+	return recptr;
+}
+
+GetReplayXlogPtrHookType GetReplayXlogPtrHook = NULL;
+
+RecoveryStopsBeforeHookType RecoveryStopsBeforeHook = NULL;
+
+RecoveryTargetReachedHookType RecoveryTargetReachedHook = NULL;
+
+/*
+ * Get effective latest redo apply position.
+ *
+ * Can be tuned by extensions processing WAL records asyncronously.
+ */
+XLogRecPtr
+GetEffectiveXlogReplayRecPtr(void)
+{
+	XLogRecPtr	recptr = InvalidXLogRecPtr;
+
+	SpinLockAcquire(&XLogRecoveryCtl->info_lck);
+	if (GetReplayXlogPtrHook)
+		recptr = GetReplayXlogPtrHook();
+	if (recptr == InvalidXLogRecPtr)
+		recptr = XLogRecoveryCtl->lastReplayedEndRecPtr;
+	SpinLockRelease(&XLogRecoveryCtl->info_lck);
+
 	return recptr;
 }
 

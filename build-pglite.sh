@@ -122,7 +122,10 @@ else
 fi
 
 # Step 2: make and install all
-emmake make PORTNAME=emscripten -j || { echo 'error: emmake make PORTNAME=emscripten -j' ; exit 21; }
+# PGLITE_MAKE_JOBS bounds parallelism for memory-constrained builders (a full
+# from-scratch core compile under unlimited -j can OOM a small VM). Empty =
+# unlimited, preserving upstream behavior.
+emmake make PORTNAME=emscripten -j${PGLITE_MAKE_JOBS:-} || { echo 'error: emmake make PORTNAME=emscripten -j' ; exit 21; }
 emmake make PORTNAME=emscripten install || { echo 'error: emmake make PORTNAME=emscripten install' ; exit 23; }
 
 # Step 3.1: make ported contrib extensions - do not install
@@ -136,6 +139,8 @@ PGLITE_WITH_PGCRYPTO=1 emmake make PORTNAME=emscripten -C contrib/ dist || { ech
 # the above will also create a file with the imports that each extension needs - we pass these as input in the next step for emscripten to keep alive
 
 # Step 4: make and dist other extensions
+# Apply OrioleDB-patchset compatibility fixes to extension submodules first.
+chmod +x ./pglite/ext-compat/apply.sh && ./pglite/ext-compat/apply.sh || { echo 'ext-compat apply failed' ; exit 40; }
 SAVE_PATH=$PATH
 PATH=$PATH:$INSTALL_FOLDER/bin
 emmake make OPTFLAGS="" PORTNAME=emscripten -C pglite/other_extensions -j || { echo 'emmake make OPTFLAGS="" PORTNAME=emscripten -j -C pglite/other_extensions' ; exit 41; }
@@ -143,6 +148,10 @@ emmake make OPTFLAGS="" PORTNAME=emscripten -C pglite/other_extensions -j || { e
 cd ./pglite/ && ./build-postgis.sh && cd ../
 emmake make OPTFLAGS="" PORTNAME=emscripten -C pglite/other_extensions dist || { echo 'emmake make OPTFLAGS="" PORTNAME=emscripten -C pglite/other_extensions dist' ; exit 42; }
 emmake make OPTFLAGS="" PORTNAME=emscripten -C pglite/other_extensions dist-postgis || { echo 'emmake make OPTFLAGS="" PORTNAME=emscripten -C pglite/ dist-postgis' ; exit 43; }
+# Step 4.2: special case: make orioledb (builds libzstd + curl stub, links the
+# side module, and writes orioledb.tar.gz). Needs PGLITE_CFLAGS + pg_config.
+export PGLITE_CFLAGS INSTALL_FOLDER
+cd ./pglite/ && ./build-orioledb.sh && cd ../ || { echo 'build-orioledb.sh failed' ; exit 44; }
 PATH=$SAVE_PATH
 
 # Step 5: get exported functions

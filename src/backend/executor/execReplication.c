@@ -124,6 +124,25 @@ build_replindex_scan_key(ScanKey skey, Relation rel, Relation idxrel,
 	return skey_attoff;
 }
 
+static Datum
+slot_get_tupleid(Relation rel, TupleTableSlot *slot)
+{
+	Datum	tupleid;
+
+	if (table_get_row_ref_type(rel) == ROW_REF_ROWID)
+	{
+		bool	isnull;
+		tupleid = slot_getsysattr(slot, RowIdAttributeNumber, &isnull);
+		Assert(!isnull);
+	}
+	else
+	{
+		tupleid = PointerGetDatum(&slot->tts_tid);
+	}
+
+	return tupleid;
+}
+
 
 /*
  * Helper function to check if it is necessary to re-fetch and lock the tuple
@@ -253,7 +272,8 @@ retry:
 
 		PushActiveSnapshot(GetLatestSnapshot());
 
-		res = table_tuple_lock(rel, &(outslot->tts_tid), GetActiveSnapshot(),
+		res = table_tuple_lock(rel, slot_get_tupleid(rel, outslot),
+							   GetActiveSnapshot(),
 							   outslot,
 							   GetCurrentCommandId(false),
 							   lockmode,
@@ -411,7 +431,8 @@ retry:
 
 		PushActiveSnapshot(GetLatestSnapshot());
 
-		res = table_tuple_lock(rel, &(outslot->tts_tid), GetActiveSnapshot(),
+		res = table_tuple_lock(rel, slot_get_tupleid(rel, outslot),
+							   GetActiveSnapshot(),
 							   outslot,
 							   GetCurrentCommandId(false),
 							   lockmode,
@@ -471,6 +492,8 @@ FindConflictTuple(ResultRelInfo *resultRelInfo, EState *estate,
 {
 	Relation	rel = resultRelInfo->ri_RelationDesc;
 	ItemPointerData conflictTid;
+	Datum		conflictRowid = 0;
+	Datum		conflictTidOutDatum;
 	TM_FailureData tmfd;
 	TM_Result	res;
 
@@ -483,8 +506,16 @@ FindConflictTuple(ResultRelInfo *resultRelInfo, EState *estate,
 	BuildConflictIndexInfo(resultRelInfo, conflictindex);
 
 retry:
+	if (table_get_row_ref_type(rel) == ROW_REF_ROWID)
+		conflictTidOutDatum = PointerGetDatum(&conflictRowid);
+	else
+	{
+		ItemPointerSetInvalid(&conflictTid);
+		conflictTidOutDatum = ItemPointerGetDatum(&conflictTid);
+	}
 	if (ExecCheckIndexConstraints(resultRelInfo, slot, estate,
-								  &conflictTid, &slot->tts_tid,
+								  conflictTidOutDatum,
+								  slot_get_tupleid(rel, slot),
 								  list_make1_oid(conflictindex)))
 	{
 		if (*conflictslot)
@@ -498,7 +529,10 @@ retry:
 
 	PushActiveSnapshot(GetLatestSnapshot());
 
-	res = table_tuple_lock(rel, &conflictTid, GetActiveSnapshot(),
+	res = table_tuple_lock(rel,
+						   table_get_row_ref_type(rel) == ROW_REF_ROWID ?
+						   conflictRowid : conflictTidOutDatum,
+						   GetActiveSnapshot(),
 						   *conflictslot,
 						   GetCurrentCommandId(false),
 						   LockTupleShare,
@@ -538,8 +572,11 @@ CheckAndReportConflict(ResultRelInfo *resultRelInfo, EState *estate,
 			conflicttuple->slot = conflictslot;
 			conflicttuple->indexoid = uniqueidx;
 
-			GetTupleTransactionInfo(conflictslot, &conflicttuple->xmin,
-									&conflicttuple->origin, &conflicttuple->ts);
+			table_tuple_get_transaction_info(resultRelInfo->ri_RelationDesc,
+											 conflictslot,
+											 &conflicttuple->xmin,
+											 &conflicttuple->origin,
+											 &conflicttuple->ts);
 
 			conflicttuples = lappend(conflicttuples, conflicttuple);
 		}
@@ -654,7 +691,7 @@ ExecSimpleRelationUpdate(ResultRelInfo *resultRelInfo,
 {
 	bool		skip_tuple = false;
 	Relation	rel = resultRelInfo->ri_RelationDesc;
-	ItemPointer tid = &(searchslot->tts_tid);
+	Datum		tupleid = slot_get_tupleid(rel, searchslot);
 
 	/*
 	 * We support only non-system tables, with
@@ -670,7 +707,8 @@ ExecSimpleRelationUpdate(ResultRelInfo *resultRelInfo,
 		resultRelInfo->ri_TrigDesc->trig_update_before_row)
 	{
 		if (!ExecBRUpdateTriggers(estate, epqstate, resultRelInfo,
-								  tid, NULL, slot, NULL, NULL, false))
+								  tupleid, NULL, slot, NULL, NULL,
+								  false))
 			skip_tuple = true;	/* "do nothing" */
 	}
 
@@ -680,6 +718,7 @@ ExecSimpleRelationUpdate(ResultRelInfo *resultRelInfo,
 		TU_UpdateIndexes update_indexes;
 		List	   *conflictindexes;
 		bool		conflict = false;
+		TupleTableSlot *oldSlot = NULL;
 
 		/* Compute stored generated columns */
 		if (rel->rd_att->constr &&
@@ -693,14 +732,18 @@ ExecSimpleRelationUpdate(ResultRelInfo *resultRelInfo,
 		if (rel->rd_rel->relispartition)
 			ExecPartitionCheck(resultRelInfo, slot, estate, true);
 
-		simple_table_tuple_update(rel, tid, slot, estate->es_snapshot,
-								  &update_indexes);
+		oldSlot = ExecGetTriggerOldSlot(estate, resultRelInfo);
+
+		simple_table_tuple_update(rel, tupleid, slot, estate->es_snapshot,
+								  &update_indexes, oldSlot);
 
 		conflictindexes = resultRelInfo->ri_onConflictArbiterIndexes;
 
 		if (resultRelInfo->ri_NumIndices > 0 && (update_indexes != TU_None))
-			recheckIndexes = ExecInsertIndexTuples(resultRelInfo,
-												   slot, estate, true,
+			recheckIndexes = ExecUpdateIndexTuples(resultRelInfo,
+												   slot,
+												   oldSlot,
+												   estate,
 												   conflictindexes ? true : false,
 												   &conflict, conflictindexes,
 												   (update_indexes == TU_Summarizing));
@@ -717,7 +760,7 @@ ExecSimpleRelationUpdate(ResultRelInfo *resultRelInfo,
 		/* AFTER ROW UPDATE Triggers */
 		ExecARUpdateTriggers(estate, resultRelInfo,
 							 NULL, NULL,
-							 tid, NULL, slot,
+							 NULL, oldSlot, slot,
 							 recheckIndexes, NULL, false);
 
 		list_free(recheckIndexes);
@@ -737,7 +780,7 @@ ExecSimpleRelationDelete(ResultRelInfo *resultRelInfo,
 {
 	bool		skip_tuple = false;
 	Relation	rel = resultRelInfo->ri_RelationDesc;
-	ItemPointer tid = &searchslot->tts_tid;
+	Datum		tupleid = slot_get_tupleid(rel, searchslot);
 
 	CheckCmdReplicaIdentity(rel, CMD_DELETE);
 
@@ -746,17 +789,26 @@ ExecSimpleRelationDelete(ResultRelInfo *resultRelInfo,
 		resultRelInfo->ri_TrigDesc->trig_delete_before_row)
 	{
 		skip_tuple = !ExecBRDeleteTriggers(estate, epqstate, resultRelInfo,
-										   tid, NULL, NULL, NULL, NULL, false);
+										   tupleid, NULL, NULL,
+										   NULL, NULL, false);
 	}
 
 	if (!skip_tuple)
 	{
+		TupleTableSlot *oldSlot = NULL;
+
+		oldSlot = ExecGetTriggerOldSlot(estate, resultRelInfo);
+
 		/* OK, delete the tuple */
-		simple_table_tuple_delete(rel, tid, estate->es_snapshot);
+		simple_table_tuple_delete(rel, tupleid, estate->es_snapshot, oldSlot);
+
+		/* delete index entries if necessary */
+		if (resultRelInfo->ri_NumIndices > 0)
+			ExecDeleteIndexTuples(resultRelInfo, oldSlot, estate);
 
 		/* AFTER ROW DELETE Triggers */
 		ExecARDeleteTriggers(estate, resultRelInfo,
-							 tid, NULL, NULL, false);
+							 NULL, oldSlot, NULL, false);
 	}
 }
 

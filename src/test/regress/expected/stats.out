@@ -81,6 +81,14 @@ startup|relation|normal
 startup|relation|vacuum
 startup|wal|init
 startup|wal|normal
+system background worker|relation|bulkread
+system background worker|relation|bulkwrite
+system background worker|relation|init
+system background worker|relation|normal
+system background worker|relation|vacuum
+system background worker|temp relation|normal
+system background worker|wal|init
+system background worker|wal|normal
 walreceiver|wal|init
 walreceiver|wal|normal
 walsender|relation|bulkread
@@ -95,7 +103,7 @@ walsummarizer|wal|init
 walsummarizer|wal|normal
 walwriter|wal|init
 walwriter|wal|normal
-(79 rows)
+(87 rows)
 \a
 -- ensure that both seqscan and indexscan plans are allowed
 SET enable_seqscan TO on;
@@ -877,6 +885,8 @@ SELECT (n_tup_ins + n_tup_upd) > 0 AS has_data FROM pg_stat_all_tables
  t
 (1 row)
 
+-- stats_reset may not be set for datid=0 and shared objects in
+-- pg_stat_database, so reset once.
 SELECT pg_stat_reset_single_table_counters('pg_shdescription'::regclass);
  pg_stat_reset_single_table_counters 
 -------------------------------------
@@ -888,6 +898,22 @@ SELECT (n_tup_ins + n_tup_upd) > 0 AS has_data FROM pg_stat_all_tables
  has_data 
 ----------
  f
+(1 row)
+
+SELECT stats_reset AS shared_db_reset_before
+  FROM pg_stat_database WHERE datid = 0 \gset
+-- Second reset for comparison.
+SELECT pg_stat_reset_single_table_counters('pg_shdescription'::regclass);
+ pg_stat_reset_single_table_counters 
+-------------------------------------
+ 
+(1 row)
+
+SELECT stats_reset > :'shared_db_reset_before'::timestamptz AS has_updated
+  FROM pg_stat_database WHERE datid = 0;
+ has_updated 
+-------------
+ t
 (1 row)
 
 -- set back comment

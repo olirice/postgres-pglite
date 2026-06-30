@@ -1,0 +1,17 @@
+diff --git a/matview.c b/matview.c
+index cd96b6a..9d0b820 100644
+--- a/matview.c
++++ b/matview.c
+@@ -1687,7 +1687,11 @@ ivm_visible_in_prestate(PG_FUNCTION_ARGS)
+ 
+ 	Assert (table != NULL);
+ 
+-	result = table_tuple_fetch_row_version(table->rel, itemPtr, entry->snapshot, table->slot);
++	/*
++	 * OrioleDB patchset changes the tableam tupleid parameter from
++	 * ItemPointer to Datum; wrap the heap ItemPointer accordingly.
++	 */
++	result = table_tuple_fetch_row_version(table->rel, PointerGetDatum(itemPtr), entry->snapshot, table->slot);
+ 
+ 	PG_RETURN_BOOL(result);
+ }

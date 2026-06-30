@@ -1,0 +1,134 @@
+diff --git a/src/backend/executor/cypher_delete.c b/src/backend/executor/cypher_delete.c
+index 0b486ad5..d9d66bf8 100644
+--- a/src/backend/executor/cypher_delete.c
++++ b/src/backend/executor/cypher_delete.c
+@@ -287,7 +287,13 @@ static void delete_entity(EState *estate, ResultRelInfo *resultRelInfo,
+     TM_FailureData hufd;
+     TM_Result lock_result;
+     TM_Result delete_result;
++#ifdef TABLE_MODIFY_WAIT
++    /* OrioleDB patchset: heap_lock_tuple returns the locked tuple via a slot
++     * rather than a pinned Buffer. */
++    TupleTableSlot *oa_lockslot;
++#else
+     Buffer buffer;
++#endif
+ 
+     /* Find the physical tuple, this variable is coming from */
+     saved_resultRels = estate->es_result_relations;
+@@ -295,9 +301,16 @@ static void delete_entity(EState *estate, ResultRelInfo *resultRelInfo,
+ 
+     lockmode = ExecUpdateLockMode(estate, resultRelInfo);
+ 
++#ifdef TABLE_MODIFY_WAIT
++    oa_lockslot = table_slot_create(resultRelInfo->ri_RelationDesc, NULL);
++    lock_result = heap_lock_tuple(resultRelInfo->ri_RelationDesc, &tuple->t_self,
++                                  oa_lockslot, GetCurrentCommandId(false), lockmode,
++                                  LockWaitBlock, false, &hufd);
++#else
+     lock_result = heap_lock_tuple(resultRelInfo->ri_RelationDesc, tuple,
+                                   GetCurrentCommandId(false), lockmode,
+                                   LockWaitBlock, false, &buffer, &hufd);
++#endif
+ 
+     /*
+      * It is possible the entity may have already been deleted. If the tuple
+@@ -309,10 +322,17 @@ static void delete_entity(EState *estate, ResultRelInfo *resultRelInfo,
+      */
+     if (lock_result == TM_Ok)
+     {
++#ifdef TABLE_MODIFY_WAIT
++        delete_result = heap_delete(resultRelInfo->ri_RelationDesc,
++                                    &tuple->t_self, GetCurrentCommandId(true),
++                                    estate->es_crosscheck_snapshot, TABLE_MODIFY_WAIT,
++                                    &hufd, false, NULL);
++#else
+         delete_result = heap_delete(resultRelInfo->ri_RelationDesc,
+                                     &tuple->t_self, GetCurrentCommandId(true),
+                                     estate->es_crosscheck_snapshot, true, &hufd,
+                                     false);
++#endif
+ 
+         /*
+          * Unlike locking, the heap_delete either succeeded
+@@ -357,7 +377,11 @@ static void delete_entity(EState *estate, ResultRelInfo *resultRelInfo,
+ 
+     }
+ 
++#ifdef TABLE_MODIFY_WAIT
++    ExecDropSingleTupleTableSlot(oa_lockslot);
++#else
+     ReleaseBuffer(buffer);
++#endif
+ 
+     estate->es_result_relations = saved_resultRels;
+ }
+diff --git a/src/backend/executor/cypher_set.c b/src/backend/executor/cypher_set.c
+index a1063af3..3d802a6e 100644
+--- a/src/backend/executor/cypher_set.c
++++ b/src/backend/executor/cypher_set.c
+@@ -100,7 +100,13 @@ static HeapTuple update_entity_tuple(ResultRelInfo *resultRelInfo,
+     LockTupleMode lockmode;
+     TM_FailureData hufd;
+     TM_Result lock_result;
++#ifdef TABLE_MODIFY_WAIT
++    /* OrioleDB patchset: heap_lock_tuple returns the locked tuple via a slot
++     * rather than a pinned Buffer. */
++    TupleTableSlot *oa_lockslot;
++#else
+     Buffer buffer;
++#endif
+     TU_UpdateIndexes update_indexes;
+     TM_Result   result;
+     CommandId cid = GetCurrentCommandId(true);
+@@ -111,9 +117,16 @@ static HeapTuple update_entity_tuple(ResultRelInfo *resultRelInfo,
+ 
+     lockmode = ExecUpdateLockMode(estate, resultRelInfo);
+ 
++#ifdef TABLE_MODIFY_WAIT
++    oa_lockslot = table_slot_create(resultRelInfo->ri_RelationDesc, NULL);
++    lock_result = heap_lock_tuple(resultRelInfo->ri_RelationDesc, &old_tuple->t_self,
++                                  oa_lockslot, GetCurrentCommandId(false), lockmode,
++                                  LockWaitBlock, false, &hufd);
++#else
+     lock_result = heap_lock_tuple(resultRelInfo->ri_RelationDesc, old_tuple,
+                                   GetCurrentCommandId(false), lockmode,
+                                   LockWaitBlock, false, &buffer, &hufd);
++#endif
+ 
+     if (lock_result == TM_Ok)
+     {
+@@ -145,12 +158,21 @@ static HeapTuple update_entity_tuple(ResultRelInfo *resultRelInfo,
+                                  elemTupleSlot, estate);
+         }
+ 
++#ifdef TABLE_MODIFY_WAIT
++        result = table_tuple_update(resultRelInfo->ri_RelationDesc,
++                                    PointerGetDatum(&tuple->t_self), elemTupleSlot,
++                                    cid, estate->es_snapshot,
++                                    estate->es_crosscheck_snapshot,
++                                    TABLE_MODIFY_WAIT,
++                                    &hufd, &lockmode, &update_indexes, NULL);
++#else
+         result = table_tuple_update(resultRelInfo->ri_RelationDesc,
+                                     &tuple->t_self, elemTupleSlot,
+                                     cid, estate->es_snapshot,
+                                     estate->es_crosscheck_snapshot,
+                                     true /* wait for commit */ ,
+                                     &hufd, &lockmode, &update_indexes);
++#endif
+ 
+         if (result == TM_SelfModified)
+         {
+@@ -203,7 +225,11 @@ static HeapTuple update_entity_tuple(ResultRelInfo *resultRelInfo,
+                 errmsg("Entity failed to be updated: %i", lock_result)));
+     }
+ 
++#ifdef TABLE_MODIFY_WAIT
++    ExecDropSingleTupleTableSlot(oa_lockslot);
++#else
+     ReleaseBuffer(buffer);
++#endif
+ 
+     estate->es_result_relations = saved_resultRels;
+ 

@@ -26,3 +26,6 @@
 [submodule "pglite/other_extensions/pg_textsearch"]
 	path = pglite/other_extensions/pg_textsearch
 	url = https://github.com/timescale/pg_textsearch/
+[submodule "pglite/other_extensions/orioledb"]
+	path = pglite/other_extensions/orioledb
+	url = https://github.com/orioledb/orioledb.git

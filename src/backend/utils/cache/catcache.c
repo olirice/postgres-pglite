@@ -39,6 +39,7 @@
 #include "utils/memutils.h"
 #include "utils/rel.h"
 #include "utils/resowner.h"
+#include "utils/resowner_private.h"
 #include "utils/syscache.h"
 
 /*
@@ -82,6 +83,10 @@ static CatCInProgress *catcache_in_progress_stack = NULL;
 
 /* Cache management header --- pointer is NULL until created */
 static CatCacheHeader *CacheHdr = NULL;
+
+SearchCatCacheInternal_hook_type SearchCatCacheInternal_hook = NULL;
+SearchCatCacheList_hook_type SearchCatCacheList_hook = NULL;
+GetCatCacheHashValue_hook_type GetCatCacheHashValue_hook = NULL;
 
 static inline HeapTuple SearchCatCacheInternal(CatCache *cache,
 											   int nkeys,
@@ -155,7 +160,7 @@ static const ResourceOwnerDesc catlistref_resowner_desc =
 };
 
 /* Convenience wrappers over ResourceOwnerRemember/Forget */
-static inline void
+void
 ResourceOwnerRememberCatCacheRef(ResourceOwner owner, HeapTuple tuple)
 {
 	ResourceOwnerRemember(owner, PointerGetDatum(tuple), &catcache_resowner_desc);
@@ -165,7 +170,7 @@ ResourceOwnerForgetCatCacheRef(ResourceOwner owner, HeapTuple tuple)
 {
 	ResourceOwnerForget(owner, PointerGetDatum(tuple), &catcache_resowner_desc);
 }
-static inline void
+void
 ResourceOwnerRememberCatCacheListRef(ResourceOwner owner, CatCList *list)
 {
 	ResourceOwnerRemember(owner, PointerGetDatum(list), &catlistref_resowner_desc);
@@ -205,6 +210,10 @@ nameeqfast(Datum a, Datum b)
 	char	   *ca = NameStr(*DatumGetName(a));
 	char	   *cb = NameStr(*DatumGetName(b));
 
+	/*
+	 * Catalogs only use deterministic collations, so ignore column collation
+	 * and use fast path.
+	 */
 	return strncmp(ca, cb, NAMEDATALEN) == 0;
 }
 
@@ -213,6 +222,10 @@ namehashfast(Datum datum)
 {
 	char	   *key = NameStr(*DatumGetName(datum));
 
+	/*
+	 * Catalogs only use deterministic collations, so ignore column collation
+	 * and use fast path.
+	 */
 	return hash_any((unsigned char *) key, strlen(key));
 }
 
@@ -244,17 +257,20 @@ static bool
 texteqfast(Datum a, Datum b)
 {
 	/*
-	 * The use of DEFAULT_COLLATION_OID is fairly arbitrary here.  We just
-	 * want to take the fast "deterministic" path in texteq().
+	 * Catalogs only use deterministic collations, so ignore column collation
+	 * and use "C" locale for efficiency.
 	 */
-	return DatumGetBool(DirectFunctionCall2Coll(texteq, DEFAULT_COLLATION_OID, a, b));
+	return DatumGetBool(DirectFunctionCall2Coll(texteq, C_COLLATION_OID, a, b));
 }
 
 static uint32
 texthashfast(Datum datum)
 {
-	/* analogously here as in texteqfast() */
-	return DatumGetInt32(DirectFunctionCall1Coll(hashtext, DEFAULT_COLLATION_OID, datum));
+	/*
+	 * Catalogs only use deterministic collations, so ignore column collation
+	 * and use "C" locale for efficiency.
+	 */
+	return DatumGetInt32(DirectFunctionCall1Coll(hashtext, C_COLLATION_OID, datum));
 }
 
 static bool
@@ -1402,6 +1418,14 @@ SearchCatCacheInternal(CatCache *cache,
 	dlist_head *bucket;
 	CatCTup    *ct;
 
+	if (SearchCatCacheInternal_hook)
+	{
+		ct = SearchCatCacheInternal_hook(cache, nkeys, v1, v2, v3, v4);
+
+		if (ct)
+			return &ct->tuple;
+	}
+
 	Assert(cache->cc_nkeys == nkeys);
 
 	/*
@@ -1689,6 +1713,11 @@ GetCatCacheHashValue(CatCache *cache,
 					 Datum v3,
 					 Datum v4)
 {
+	if (GetCatCacheHashValue_hook)
+	{
+		return GetCatCacheHashValue_hook(cache, cache->cc_nkeys,
+										 v1, v2, v3, v4);
+	}
 	/*
 	 * one-time startup overhead for each cache
 	 */
@@ -1739,6 +1768,14 @@ SearchCatCacheList(CatCache *cache,
 	int			i;
 	CatCInProgress *save_in_progress;
 	CatCInProgress in_progress_ent;
+
+	if (SearchCatCacheList_hook)
+	{
+		cl = SearchCatCacheList_hook(cache, nkeys, v1, v2, v3);
+
+		if (cl)
+			return cl;
+	}
 
 	/*
 	 * one-time startup overhead for each cache

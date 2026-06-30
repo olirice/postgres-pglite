@@ -479,3 +479,22 @@ int EMSCRIPTEN_KEEPALIVE pgl_poll(struct pollfd fds[], ssize_t nfds, int timeout
     // dummy
 	return nfds;
 }
+
+/*
+ * fallocate() override for the OrioleDB side module.
+ *
+ * OrioleDB calls fallocate(fd, FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE, ...) in
+ * src/btree/io.c to release space from sparse files. This is a Linux-only
+ * optimization that does not exist in the Emscripten libc, so the symbol is
+ * undefined at link time. Provide a no-op that reports success: skipping the
+ * hole-punch is harmless (the file simply is not made sparse), and OrioleDB
+ * only emits a WARNING on failure anyway. Defined here so it lives in - and is
+ * exported from - the main pglite module for the side module to resolve.
+ */
+int EMSCRIPTEN_KEEPALIVE fallocate(int fd, int mode, off_t offset, off_t len) {
+	(void) fd;
+	(void) mode;
+	(void) offset;
+	(void) len;
+	return 0;
+}
