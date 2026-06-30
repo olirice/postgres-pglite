@@ -34,6 +34,7 @@
 #include <time.h>
 
 #include "access/htup_details.h"
+#include "access/xlog.h"
 #include "catalog/pg_collation.h"
 #include "catalog/pg_database.h"
 #include "common/hashfn.h"
@@ -128,7 +129,7 @@ char	   *localized_full_months[12 + 1];
 /* is the databases's LC_CTYPE the C locale? */
 bool		database_ctype_is_c = false;
 
-static pg_locale_t default_locale = NULL;
+pg_locale_t default_locale = NULL;
 
 /* indicates whether locale information cache is valid */
 static bool CurrentLocaleConvValid = false;
@@ -175,6 +176,8 @@ static collation_cache_hash *CollationCache = NULL;
  */
 static Oid	last_collation_cache_oid = InvalidOid;
 static pg_locale_t last_collation_cache_locale = NULL;
+
+pg_newlocale_from_collation_hook_type pg_newlocale_from_collation_hook = NULL;
 
 #if defined(WIN32) && defined(LC_MESSAGES)
 static char *IsoLocaleName(const char *);
@@ -982,7 +985,7 @@ get_iso_localename(const char *winlocname)
 	wchar_t		wc_locale_name[LOCALE_NAME_MAX_LENGTH];
 	wchar_t		buffer[LOCALE_NAME_MAX_LENGTH];
 	static char iso_lc_messages[LOCALE_NAME_MAX_LENGTH];
-	char	   *period;
+	const char *period;
 	int			len;
 	int			ret_val;
 
@@ -1106,6 +1109,7 @@ create_pg_locale(Oid collid, MemoryContext context)
 	{
 		char	   *actual_versionstr;
 		char	   *collversionstr;
+		int			level = WARNING;
 
 		collversionstr = TextDatumGetCString(datum);
 
@@ -1128,8 +1132,11 @@ create_pg_locale(Oid collid, MemoryContext context)
 							NameStr(collform->collname))));
 		}
 
+		if (pg_newlocale_from_collation_hook && pg_newlocale_from_collation_hook())
+			level = ERROR;
+
 		if (strcmp(actual_versionstr, collversionstr) != 0)
-			ereport(WARNING,
+			ereport(level,
 					(errmsg("collation \"%s\" has version mismatch",
 							NameStr(collform->collname)),
 					 errdetail("The collation in the database was created using version %s, "
@@ -1211,7 +1218,8 @@ pg_newlocale_from_collation(Oid collid)
 	if (!OidIsValid(collid))
 		elog(ERROR, "cache lookup failed for collation %u", collid);
 
-	AssertCouldGetRelation();
+	if (!RecoveryInProgress())
+		AssertCouldGetRelation();
 
 	if (last_collation_cache_oid == collid)
 		return last_collation_cache_locale;

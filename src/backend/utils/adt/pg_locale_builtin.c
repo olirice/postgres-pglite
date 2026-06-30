@@ -91,7 +91,7 @@ strtitle_builtin(char *dest, size_t destsize, const char *src, ssize_t srclen,
 {
 	struct WordBoundaryState wbstate = {
 		.str = src,
-		.len = srclen,
+		.len = (srclen < 0) ? strlen(src) : srclen,
 		.offset = 0,
 		.posix = !locale->info.builtin.casemap_full,
 		.init = false,
@@ -164,6 +164,18 @@ create_pg_locale_builtin(Oid collid, MemoryContext context)
 	result->ctype_is_c = (strcmp(locstr, "C") == 0);
 
 	return result;
+}
+
+void
+init_pg_locale_builtin(pg_locale_t loc, const char *locale,
+					   MemoryContext context)
+{
+	loc->info.builtin.locale = MemoryContextStrdup(context, locale);
+	loc->info.builtin.casemap_full = (strcmp(locale, "PG_UNICODE_FAST") == 0);
+	loc->provider = COLLPROVIDER_BUILTIN;
+	loc->deterministic = true;
+	loc->collate_is_c = true;
+	loc->ctype_is_c = (strcmp(locale, "C") == 0);
 }
 
 char *

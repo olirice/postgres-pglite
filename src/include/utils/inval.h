@@ -23,9 +23,13 @@ extern PGDLLIMPORT int debug_discard_caches;
 typedef void (*SyscacheCallbackFunction) (Datum arg, int cacheid, uint32 hashvalue);
 typedef void (*RelcacheCallbackFunction) (Datum arg, Oid relid);
 typedef void (*RelSyncCallbackFunction) (Datum arg, Oid relid);
+typedef void (*UsercacheCallbackFunction) (Datum arg, Oid arg1, Oid arg2, Oid arg3);
 
 
 extern void AcceptInvalidationMessages(void);
+
+typedef void (*AcceptInvalidationMessagesHookType) (void);
+extern AcceptInvalidationMessagesHookType AcceptInvalidationMessagesHook;
 
 extern void AtEOXact_Inval(bool isCommit);
 
@@ -59,6 +63,8 @@ extern void CacheInvalidateRelSync(Oid relid);
 
 extern void CacheInvalidateRelSyncAll(void);
 
+extern void CacheInvalidateRelcacheByDbidRelid(Oid dbid, Oid relid);
+
 extern void CacheInvalidateSmgr(RelFileLocatorBackend rlocator);
 
 extern void CacheInvalidateRelmap(Oid databaseId);
@@ -72,6 +78,8 @@ extern void CacheRegisterRelcacheCallback(RelcacheCallbackFunction func,
 
 extern void CacheRegisterRelSyncCallback(RelSyncCallbackFunction func,
 										 Datum arg);
+extern void CacheRegisterUsercacheCallback(UsercacheCallbackFunction func,
+										   Datum arg);
 
 extern void CallSyscacheCallbacks(int cacheid, uint32 hashvalue);
 

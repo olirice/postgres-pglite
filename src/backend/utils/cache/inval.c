@@ -272,6 +272,7 @@ int			debug_discard_caches = 0;
 #define MAX_SYSCACHE_CALLBACKS 64
 #define MAX_RELCACHE_CALLBACKS 10
 #define MAX_RELSYNC_CALLBACKS 10
+#define MAX_USERCACHE_CALLBACKS 10
 
 static struct SYSCACHECALLBACK
 {
@@ -301,6 +302,15 @@ static struct RELSYNCCALLBACK
 
 static int	relsync_callback_count = 0;
 
+static struct USERCACHECALLBACK
+{
+	UsercacheCallbackFunction function;
+	Datum		arg;
+}			usercache_callback_list[MAX_RELCACHE_CALLBACKS];
+
+static int	usercache_callback_count = 0;
+
+AcceptInvalidationMessagesHookType AcceptInvalidationMessagesHook = NULL;
 
 /* ----------------------------------------------------------------
  *				Invalidation subgroup support functions
@@ -810,6 +820,16 @@ InvalidateSystemCachesExtended(bool debug_discard)
 
 		ccitem->function(ccitem->arg, InvalidOid);
 	}
+
+	for (i = 0; i < usercache_callback_count; i++)
+	{
+		struct USERCACHECALLBACK *ccitem = usercache_callback_list + i;
+
+		ccitem->function(ccitem->arg,
+						 InvalidOid,
+						 InvalidOid,
+						 InvalidOid);
+	}
 }
 
 /*
@@ -897,6 +917,19 @@ LocalExecuteInvalidationMessage(SharedInvalidationMessage *msg)
 		if (msg->rs.dbId == MyDatabaseId)
 			CallRelSyncCallbacks(msg->rs.relid);
 	}
+	else if (msg->id == SHAREDINVALUSERCACHE_ID)
+	{
+		int			i;
+		for (i = 0; i < usercache_callback_count; i++)
+		{
+			struct USERCACHECALLBACK *ccitem = usercache_callback_list + i;
+
+			ccitem->function(ccitem->arg,
+							 msg->usr.arg1,
+							 msg->usr.arg2,
+							 msg->usr.arg3);
+		}
+	}
 	else
 		elog(FATAL, "unrecognized SI message ID: %d", msg->id);
 }
@@ -934,6 +967,9 @@ AcceptInvalidationMessages(void)
 	if (IsTransactionState())
 		AssertCouldGetRelation();
 #endif
+
+	if (AcceptInvalidationMessagesHook)
+		AcceptInvalidationMessagesHook();
 
 	ReceiveSharedInvalidMessages(LocalExecuteInvalidationMessage,
 								 InvalidateSystemCaches);
@@ -1727,6 +1763,23 @@ CacheInvalidateRelSyncAll(void)
 }
 
 /*
+ * CacheInvalidateRelcacheByDbidRelid
+ */
+void
+CacheInvalidateRelcacheByDbidRelid(Oid dbid, Oid relid)
+{
+	SharedInvalidationMessage msg;
+
+	msg.rc.id = SHAREDINVALRELCACHE_ID;
+	msg.rc.dbId = dbid;
+	msg.rc.relId = relid;
+	/* check AddCatcacheInvalidationMessage() for an explanation */
+	VALGRIND_MAKE_MEM_DEFINED(&msg, sizeof(msg));
+
+	SendSharedInvalidMessages(&msg, 1);
+}
+
+/*
  * CacheInvalidateSmgr
  *		Register invalidation of smgr references to a physical relation.
  *
@@ -1886,6 +1939,22 @@ CacheRegisterRelSyncCallback(RelSyncCallbackFunction func,
 	relsync_callback_list[relsync_callback_count].arg = arg;
 
 	++relsync_callback_count;
+}
+
+/*
+ * CacheRegisterUsercacheCallback
+ */
+void
+CacheRegisterUsercacheCallback(UsercacheCallbackFunction func,
+							   Datum arg)
+{
+	if (usercache_callback_count >= MAX_USERCACHE_CALLBACKS)
+		elog(FATAL, "out of usercache_callback_list slots");
+
+	usercache_callback_list[usercache_callback_count].function = func;
+	usercache_callback_list[usercache_callback_count].arg = arg;
+
+	++usercache_callback_count;
 }
 
 /*

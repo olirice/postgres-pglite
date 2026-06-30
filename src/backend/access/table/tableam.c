@@ -207,6 +207,7 @@ table_beginscan_parallel(Relation relation, ParallelTableScanDesc pscan)
  */
 bool
 table_index_fetch_tuple_check(Relation rel,
+							  Relation indexRel,
 							  ItemPointer tid,
 							  Snapshot snapshot,
 							  bool *all_dead)
@@ -217,8 +218,8 @@ table_index_fetch_tuple_check(Relation rel,
 	bool		found;
 
 	slot = table_slot_create(rel, NULL);
-	scan = table_index_fetch_begin(rel);
-	found = table_index_fetch_tuple(scan, tid, snapshot, slot, &call_again,
+	scan = table_index_fetch_begin(rel, indexRel);
+	found = table_index_fetch_tuple(scan, PointerGetDatum(tid), false, snapshot, slot, &call_again,
 									all_dead);
 	table_index_fetch_end(scan);
 	ExecDropSingleTupleTableSlot(slot);
@@ -288,16 +289,23 @@ simple_table_tuple_insert(Relation rel, TupleTableSlot *slot)
  * via ereport().
  */
 void
-simple_table_tuple_delete(Relation rel, ItemPointer tid, Snapshot snapshot)
+simple_table_tuple_delete(Relation rel, Datum tupleid, Snapshot snapshot,
+						  TupleTableSlot *oldSlot)
 {
 	TM_Result	result;
 	TM_FailureData tmfd;
+	int			options = TABLE_MODIFY_WAIT;	/* wait for commit */
 
-	result = table_tuple_delete(rel, tid,
+	/* Fetch old tuple if the relevant slot is provided */
+	if (oldSlot)
+		options |= TABLE_MODIFY_FETCH_OLD_TUPLE;
+
+	result = table_tuple_delete(rel, tupleid,
 								GetCurrentCommandId(true),
 								snapshot, InvalidSnapshot,
-								true /* wait for commit */ ,
-								&tmfd, false /* changingPart */ );
+								options,
+								&tmfd, false /* changingPart */ ,
+								oldSlot);
 
 	switch (result)
 	{
@@ -333,20 +341,27 @@ simple_table_tuple_delete(Relation rel, ItemPointer tid, Snapshot snapshot)
  * via ereport().
  */
 void
-simple_table_tuple_update(Relation rel, ItemPointer otid,
+simple_table_tuple_update(Relation rel, Datum tupleid,
 						  TupleTableSlot *slot,
 						  Snapshot snapshot,
-						  TU_UpdateIndexes *update_indexes)
+						  TU_UpdateIndexes *update_indexes,
+						  TupleTableSlot *oldSlot)
 {
 	TM_Result	result;
 	TM_FailureData tmfd;
 	LockTupleMode lockmode;
+	int			options = TABLE_MODIFY_WAIT;	/* wait for commit */
 
-	result = table_tuple_update(rel, otid, slot,
+	/* Fetch old tuple if the relevant slot is provided */
+	if (oldSlot)
+		options |= TABLE_MODIFY_FETCH_OLD_TUPLE;
+
+	result = table_tuple_update(rel, tupleid, slot,
 								GetCurrentCommandId(true),
 								snapshot, InvalidSnapshot,
-								true /* wait for commit */ ,
-								&tmfd, &lockmode, update_indexes);
+								options,
+								&tmfd, &lockmode, update_indexes,
+								oldSlot);
 
 	switch (result)
 	{
@@ -612,11 +627,17 @@ table_block_parallelscan_nextpage(Relation rel,
  * is stored, and if it uses them in the expected manner (e.g. the actual data
  * is in the main fork rather than some other), it can use this implementation
  * of the relation_size callback rather than implementing its own.
+ *
+ * Different counting methods is not supported for this function yet. It's expected
+ * DEFAULT_SIZE in all cases.
  */
-uint64
-table_block_relation_size(Relation rel, ForkNumber forkNumber)
+int64
+table_block_relation_size(Relation rel, ForkNumber forkNumber, uint8 method)
 {
 	uint64		nblocks = 0;
+
+	if (method != DEFAULT_SIZE)
+		return -1;
 
 	/* InvalidForkNumber indicates returning the size for all forks */
 	if (forkNumber == InvalidForkNumber)
@@ -627,7 +648,7 @@ table_block_relation_size(Relation rel, ForkNumber forkNumber)
 	else
 		nblocks = smgrnblocks(RelationGetSmgr(rel), forkNumber);
 
-	return nblocks * BLCKSZ;
+	return (int64) nblocks * BLCKSZ;
 }
 
 /*

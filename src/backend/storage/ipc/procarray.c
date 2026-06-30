@@ -47,6 +47,7 @@
 
 #include <signal.h>
 
+#include "access/heapam.h"
 #include "access/subtrans.h"
 #include "access/transam.h"
 #include "access/twophase.h"
@@ -305,6 +306,8 @@ static GlobalVisState GlobalVisTempRels;
  * times accurate horizons are recomputed. See GlobalVisTestShouldUpdate().
  */
 static TransactionId ComputeXidHorizonsResultLastXmin;
+
+snapshot_hook_type snapshot_hook = NULL;
 
 #ifdef XIDCACHE_DEBUG
 
@@ -749,6 +752,7 @@ ProcArrayEndTransactionInternal(PGPROC *proc, TransactionId latestXid)
 	proc->delayChkptFlags = 0;
 
 	proc->recoveryConflictPending = false;
+	proc->lastCommittedCSN = pg_atomic_fetch_add_u64(&TransamVariables->nextCommitSeqNo, 1);
 
 	/* must be cleared with xid/xmin: */
 	/* avoid unnecessarily dirtying shared cachelines */
@@ -2005,23 +2009,36 @@ TransactionId
 GetOldestNonRemovableTransactionId(Relation rel)
 {
 	ComputeXidHorizonsResult horizons;
+	TransactionId	result = InvalidTransactionId;
 
 	ComputeXidHorizons(&horizons);
 
 	switch (GlobalVisHorizonKindForRel(rel))
 	{
 		case VISHORIZON_SHARED:
-			return horizons.shared_oldest_nonremovable;
+			result = horizons.shared_oldest_nonremovable;
+			break;
 		case VISHORIZON_CATALOG:
-			return horizons.catalog_oldest_nonremovable;
+			result = horizons.catalog_oldest_nonremovable;
+			break;
 		case VISHORIZON_DATA:
-			return horizons.data_oldest_nonremovable;
+			result = horizons.data_oldest_nonremovable;
+			break;
 		case VISHORIZON_TEMP:
-			return horizons.temp_oldest_nonremovable;
+			result = horizons.temp_oldest_nonremovable;
+			break;
 	}
 
-	/* just to prevent compiler warnings */
-	return InvalidTransactionId;
+	if (VacuumHorizonHook)
+	{
+		TransactionId horizon = VacuumHorizonHook();
+
+		if (TransactionIdIsValid(horizon) &&
+			TransactionIdFollows(result, horizon))
+			result = horizon;
+	}
+
+	return result;
 }
 
 /*
@@ -2232,6 +2249,8 @@ GetSnapshotData(Snapshot snapshot)
 
 	if (GetSnapshotDataReuse(snapshot))
 	{
+		if (snapshot_hook)
+			snapshot_hook(snapshot);
 		LWLockRelease(ProcArrayLock);
 		return snapshot;
 	}
@@ -2412,6 +2431,9 @@ GetSnapshotData(Snapshot snapshot)
 
 	if (!TransactionIdIsValid(MyProc->xmin))
 		MyProc->xmin = TransactionXmin = xmin;
+
+	if (snapshot_hook)
+		snapshot_hook(snapshot);
 
 	LWLockRelease(ProcArrayLock);
 
@@ -2655,6 +2677,11 @@ ProcArrayInstallRestoredXmin(TransactionId xmin, PGPROC *proc)
 }
 
 /*
+ * A hook for filling RunningTransactionsExtension structure by extensions.
+ */
+GetRunningTransactionsExtensionHookType getRunningTransactionsExtension = NULL;
+
+/*
  * GetRunningTransactionData -- returns information about running transactions.
  *
  * Similar to GetSnapshotData but returns more information. We include
@@ -2851,6 +2878,20 @@ GetRunningTransactionData(void)
 	CurrentRunningXacts->oldestRunningXid = oldestRunningXid;
 	CurrentRunningXacts->oldestDatabaseRunningXid = oldestDatabaseRunningXid;
 	CurrentRunningXacts->latestCompletedXid = latestCompletedXid;
+
+	/*
+	 * Give extensions chance to fill their structs.
+	 */
+	if (getRunningTransactionsExtension)
+	{
+		getRunningTransactionsExtension(&CurrentRunningXacts->extension);
+	}
+	else
+	{
+		CurrentRunningXacts->extension.csn = 0;
+		CurrentRunningXacts->extension.nextXid = 0;
+		CurrentRunningXacts->extension.runXmin = 0;
+	}
 
 	Assert(TransactionIdIsValid(CurrentRunningXacts->nextXid));
 	Assert(TransactionIdIsValid(CurrentRunningXacts->oldestRunningXid));
@@ -3745,6 +3786,8 @@ CountUserBackends(Oid roleid)
  * backend startup.  The caller should normally hold an exclusive lock on the
  * target DB before calling this, which is one reason we mustn't wait
  * indefinitely.
+ *
+ * If databaseId is InvalidOid, count all non-bgworker backends in a cluster.
  */
 bool
 CountOtherDBBackends(Oid databaseId, int *nbackends, int *nprepared)
@@ -3774,8 +3817,22 @@ CountOtherDBBackends(Oid databaseId, int *nbackends, int *nprepared)
 			PGPROC	   *proc = &allProcs[pgprocno];
 			uint8		statusFlags = ProcGlobal->statusFlags[index];
 
-			if (proc->databaseId != databaseId)
-				continue;
+			if (databaseId != InvalidOid)
+			{
+				if (proc->databaseId != databaseId)
+					continue;
+			}
+			else
+			{
+				if (!proc->isRegularBackend)
+				{
+					if (proc->pid == 0)
+						(*nprepared)++;
+
+					continue;	/* do not count background workers */
+				}
+			}
+
 			if (proc == MyProc)
 				continue;
 
@@ -3823,6 +3880,8 @@ CountOtherDBBackends(Oid databaseId, int *nbackends, int *nprepared)
  *
  * If the target database has a prepared transaction or permissions checks
  * fail for a connection, this fails without terminating anything.
+ *
+ * If databaseId is InvalidOid, terminate all backends in a cluster.
  */
 void
 TerminateOtherDBBackends(Oid databaseId)
@@ -3839,7 +3898,7 @@ TerminateOtherDBBackends(Oid databaseId)
 		int			pgprocno = arrayP->pgprocnos[i];
 		PGPROC	   *proc = &allProcs[pgprocno];
 
-		if (proc->databaseId != databaseId)
+		if (databaseId != InvalidOid && proc->databaseId != databaseId)
 			continue;
 		if (proc == MyProc)
 			continue;
@@ -3853,7 +3912,9 @@ TerminateOtherDBBackends(Oid databaseId)
 	LWLockRelease(ProcArrayLock);
 
 	if (nprepared > 0)
-		ereport(ERROR,
+	{
+		if (databaseId != InvalidOid)
+			ereport(ERROR,
 				(errcode(ERRCODE_OBJECT_IN_USE),
 				 errmsg("database \"%s\" is being used by prepared transactions",
 						get_database_name(databaseId)),
@@ -3861,6 +3922,15 @@ TerminateOtherDBBackends(Oid databaseId)
 								  "There are %d prepared transactions using the database.",
 								  nprepared,
 								  nprepared)));
+		else
+			ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_IN_USE),
+				 errmsg("cluster is being used by prepared transactions"),
+				 errdetail_plural("There is %d prepared transaction using the cluster.",
+								  "There are %d prepared transactions using the cluster.",
+								  nprepared,
+								  nprepared)));
+	}
 
 	if (pids)
 	{
@@ -4125,6 +4195,20 @@ GlobalVisTestFor(Relation rel)
 		case VISHORIZON_TEMP:
 			state = &GlobalVisTempRels;
 			break;
+	}
+
+	if (VacuumHorizonHook)
+	{
+		TransactionId horizon = VacuumHorizonHook();
+		if (TransactionIdIsValid(horizon))
+		{
+			FullTransactionId fullHorizon = FullXidRelativeTo(state->definitely_needed, horizon);
+
+			if (FullTransactionIdFollows(state->definitely_needed, fullHorizon))
+				state->definitely_needed = fullHorizon;
+			if (FullTransactionIdFollows(state->maybe_needed, fullHorizon))
+				state->maybe_needed = fullHorizon;
+		}
 	}
 
 	Assert(FullTransactionIdIsValid(state->definitely_needed) &&
